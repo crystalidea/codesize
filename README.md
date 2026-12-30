@@ -16,3 +16,5 @@ C++ code files: 2076
 
 You can pass arbitrary number of directories.
 Optionally you can pass --skip switch to specify comma-separated list of file/folder names to skip.
+
+The exit code is 1 if a path, folder or file could not be read, i.e. the totals are incomplete.

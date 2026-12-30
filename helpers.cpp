@@ -9,12 +9,12 @@
 #include <iomanip>
 #include <algorithm>
 
-std::string Helpers::formatFileSize(uint32_t size)
+std::string Helpers::formatFileSize(uint64_t size)
 {
-    const int64_t KB = 1024;
-    const int64_t MB = 1024 * KB;
-    const int64_t GB = 1024 * MB;
-    const int64_t TB = 1024 * GB;
+    const uint64_t KB = 1024;
+    const uint64_t MB = 1024 * KB;
+    const uint64_t GB = 1024 * MB;
+    const uint64_t TB = 1024 * GB;
 
     std::ostringstream oss;
 
@@ -55,86 +55,185 @@ std::string Helpers::formatCodeLines(uint32_t lines)
     return std::format(withgroupings, "{:L}", lines);
 }
 
-uint32_t Helpers::countCodeLines(const std::string& filePath)
+std::optional<uint32_t> Helpers::countCodeLines(const std::string& filePath)
 {
-    std::ifstream file(filePath);
+    std::ifstream file(filePath, std::ios::binary);
 
-    if (file.is_open())
+    if (!file.is_open())
     {
-        uint32_t lineCount = 0;
-        std::string line;
-        bool inBlockComment = false; // carries /* ... */ state across lines
-
-        while (std::getline(file, line))
-        {
-            std::string code; // the line with // and /* */ comments stripped out
-            bool inString = false;
-            bool inChar = false;
-
-            for (size_t i = 0; i < line.size(); ++i)
-            {
-                char c = line[i];
-                char next = (i + 1 < line.size()) ? line[i + 1] : '\0';
-
-                if (inBlockComment)
-                {
-                    if (c == '*' && next == '/')
-                    {
-                        inBlockComment = false;
-                        ++i; // also consume the '/'
-                    }
-                    continue;
-                }
-
-                if (inString || inChar)
-                {
-                    code += c;
-                    if (c == '\\' && next != '\0') // keep escaped char as-is
-                        code += line[++i];
-                    else if (inString && c == '"')
-                        inString = false;
-                    else if (inChar && c == '\'')
-                        inChar = false;
-                    continue;
-                }
-
-                if (c == '/' && next == '/')
-                    break; // rest of the line is a comment
-
-                if (c == '/' && next == '*')
-                {
-                    inBlockComment = true;
-                    ++i; // also consume the '*'
-                    continue;
-                }
-
-                if (c == '"')
-                    inString = true;
-                else if (c == '\'')
-                    inChar = true;
-
-                code += c;
-            }
-
-            // Trim leading and trailing whitespace
-            code.erase(code.begin(), std::find_if(code.begin(), code.end(), [](unsigned char ch) { return !std::isspace(ch); }));
-            code.erase(std::find_if(code.rbegin(), code.rend(), [](unsigned char ch) { return !std::isspace(ch); }).base(), code.end());
-
-            if (code == "}" || code == "{") // we're not interested in these lines
-                continue;
-
-            if (!code.empty())
-            {
-                ++lineCount;
-            }
-        }
-
-        file.close();
-        return lineCount;
+        std::cerr << "Cannot open file: " << filePath << std::endl;
+        return std::nullopt;
     }
 
-    std::cerr << "Cannot open file: " << filePath << std::endl;
-    return static_cast<uint32_t>(-1); // or return 0 if you prefer
+    std::ostringstream text;
+    text << file.rdbuf();
+
+    return countCodeLinesInText(std::move(text).str());
+}
+
+// Reduces any supported encoding to plain text without BOM and '\r'
+static std::string normalizeText(std::string text)
+{
+    const bool utf16le = text.starts_with("\xFF\xFE");
+    const bool utf16be = text.starts_with("\xFE\xFF");
+
+    if (utf16le || utf16be)
+    {
+        std::string narrow;
+        narrow.reserve(text.size() / 2);
+
+        for (size_t i = 2; i + 1 < text.size(); i += 2)
+        {
+            const char low = text[utf16le ? i : i + 1];
+            const char high = text[utf16le ? i + 1 : i];
+            narrow += (high == 0) ? low : 'x'; // only ASCII characters matter for counting
+        }
+
+        text = std::move(narrow);
+    }
+    else if (text.starts_with("\xEF\xBB\xBF"))
+        text.erase(0, 3);
+
+    if (text.ends_with('\x1A')) // DOS end-of-file mark
+        text.pop_back();
+
+    std::erase(text, '\r');
+    return text;
+}
+
+// The identifier or number the code ends with
+static std::string_view lastToken(std::string_view code)
+{
+    size_t start = code.size();
+
+    while (start > 0 && (std::isalnum(static_cast<unsigned char>(code[start - 1])) || code[start - 1] == '_' || code[start - 1] == '\''))
+        --start;
+
+    return code.substr(start);
+}
+
+// If the quote at line[quotePos] opens a raw string, returns the )delimiter" which closes it, otherwise an empty string
+static std::string rawStringTerminator(std::string_view codeBefore, const std::string& line, size_t quotePos)
+{
+    const std::string_view prefix = lastToken(codeBefore);
+
+    if (prefix != "R" && prefix != "LR" && prefix != "uR" && prefix != "UR" && prefix != "u8R")
+        return {};
+
+    const size_t delimiterEnd = line.find_first_of("()\\\" \t", quotePos + 1);
+
+    if (delimiterEnd == std::string::npos || line[delimiterEnd] != '(')
+        return {};
+
+    return ")" + line.substr(quotePos + 1, delimiterEnd - quotePos - 1) + "\"";
+}
+
+uint32_t Helpers::countCodeLinesInText(std::string text)
+{
+    std::istringstream stream(normalizeText(std::move(text)));
+
+    uint32_t lineCount = 0;
+    std::string line;
+
+    // State carried across lines
+    bool inBlockComment = false;
+    bool inLineComment = false;  // goes on if the line ends with a backslash
+    bool inString = false;       // same
+    std::string rawStringEnd;    // what closes the current raw string, empty if we're not in one
+
+    while (std::getline(stream, line))
+    {
+        std::string code; // the line with // and /* */ comments stripped out
+        bool inChar = false;
+
+        for (size_t i = 0; i < line.size() && !inLineComment; ++i)
+        {
+            char c = line[i];
+            char next = (i + 1 < line.size()) ? line[i + 1] : '\0';
+
+            if (!rawStringEnd.empty())
+            {
+                const size_t end = line.find(rawStringEnd, i);
+
+                if (end == std::string::npos)
+                {
+                    code.append(line, i);
+                    break;
+                }
+
+                code.append(line, i, end + rawStringEnd.size() - i);
+                i = end + rawStringEnd.size() - 1;
+                rawStringEnd.clear();
+                continue;
+            }
+
+            if (inBlockComment)
+            {
+                if (c == '*' && next == '/')
+                {
+                    inBlockComment = false;
+                    ++i; // also consume the '/'
+                }
+                continue;
+            }
+
+            if (inString || inChar)
+            {
+                code += c;
+                if (c == '\\' && next != '\0') // keep escaped char as-is
+                    code += line[++i];
+                else if (inString && c == '"')
+                    inString = false;
+                else if (inChar && c == '\'')
+                    inChar = false;
+                continue;
+            }
+
+            if (c == '/' && next == '/')
+            {
+                inLineComment = true; // rest of the line is a comment
+                continue;
+            }
+
+            if (c == '/' && next == '*')
+            {
+                inBlockComment = true;
+                ++i; // also consume the '*'
+                continue;
+            }
+
+            if (c == '"')
+            {
+                rawStringEnd = rawStringTerminator(code, line, i);
+                inString = rawStringEnd.empty();
+            }
+            else if (c == '\'')
+            {
+                const std::string_view token = lastToken(code);
+                inChar = token.empty() || !std::isdigit(static_cast<unsigned char>(token[0])); // otherwise it's a digit separator: 1'000
+            }
+
+            code += c;
+        }
+
+        const bool continuesOnNextLine = line.ends_with('\\');
+        inLineComment = inLineComment && continuesOnNextLine;
+        inString = inString && continuesOnNextLine;
+
+        // Trim leading and trailing whitespace
+        code.erase(code.begin(), std::find_if(code.begin(), code.end(), [](unsigned char ch) { return !std::isspace(ch); }));
+        code.erase(std::find_if(code.rbegin(), code.rend(), [](unsigned char ch) { return !std::isspace(ch); }).base(), code.end());
+
+        if (code == "}" || code == "{") // we're not interested in these lines
+            continue;
+
+        if (!code.empty())
+        {
+            ++lineCount;
+        }
+    }
+
+    return lineCount;
 }
 
 // Helper function to convert a string to lowercase using C++20 features

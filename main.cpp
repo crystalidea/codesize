@@ -7,9 +7,15 @@
 
 #include <CLI11.hpp> // 3rdParty
 
+#include <clocale>
+
 int main(int argc, char *argv[])
 {
+    // On Windows this makes narrow strings UTF-8 everywhere (paths, files, console), so any file name works
+    std::setlocale(LC_CTYPE, ".UTF-8");
+
     CLI::App cliApp{ "codesize" };
+    argv = cliApp.ensure_utf8(argv);
 
     string_list targetPaths;
     cliApp.add_option("paths", targetPaths, "The paths to process. Default is current directory if none are provided.");
@@ -46,5 +52,5 @@ int main(int argc, char *argv[])
 
     delete pCodeType;
 
-    return 0;
+    return resultTotal.hasErrors() ? 1 : 0;
 }

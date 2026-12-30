@@ -1,12 +1,15 @@
 #pragma once
 
+#include <cstdint>
+#include <optional>
 #include <string>
 
 namespace Helpers
 {
-    std::string formatFileSize(uint32_t size);
+    std::string formatFileSize(uint64_t size);
     std::string formatCodeLines(uint32_t lines);
-    uint32_t countCodeLines(const std::string& filePath);
+    std::optional<uint32_t> countCodeLines(const std::string& filePath); // empty if the file cannot be opened
+    uint32_t countCodeLinesInText(std::string text);
 
     // Function to check if a string starts with another string (case insensitive)
     bool startsWith(const std::string& mainStr, const std::string& toMatch);

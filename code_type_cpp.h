@@ -6,7 +6,7 @@ public:
 
     CodeTypeCpp()
     {
-        _extensions = { ".cc", ".h", ".hpp", ".cpp", ".c", ".m", ".mm" };
+        _extensions = { ".cc", ".cxx", ".cpp", ".c", ".h", ".hh", ".hxx", ".hpp", ".inl", ".m", ".mm" };
     }
 
     std::string getName() const override
